@@ -1826,6 +1826,14 @@ def action_apply(state: GraphState) -> GraphState:
     if not proposed:
         print("[ACTION_APPLY] Missing proposal; using fallback.")
         proposed = fallback_policy(state)
+    elif not state.get("eval_pass", False):
+        # Reached only via the reprompt limit: never apply a rejected proposal.
+        proposed = fallback_policy(state)
+        state["proposed_sp"] = proposed
+        state["eval_pass"] = True
+        state["eval_summary"] = "PASS(fallback): applying deterministic fallback policy"
+        state["eval_fail_reason"] = ""
+        state["eval_metrics"] = {}
 
     state["L_sp"] = float(proposed["L_sp"])
     state["T_sp"] = float(proposed["T_sp"])
@@ -1881,13 +1889,9 @@ def route_after_evaluation(state: GraphState):
         return "action_apply"
 
     if int(state.get("reprompt_count", 0)) >= int(state.get("reprompt_max", 5)):
-        # Fallback instead of dying
+        # Fallback instead of dying. action_apply swaps in fallback_policy():
+        # LangGraph discards state written inside a routing function.
         print("\n[EVAL] Reprompt limit hit -> using fallback_policy()")
-        state["proposed_sp"] = fallback_policy(state)
-        state["eval_pass"] = True
-        state["eval_summary"] = "PASS(fallback): applying deterministic fallback policy"
-        state["eval_fail_reason"] = ""
-        state["eval_metrics"] = {}
         return "action_apply"
 
     return "reprompting"
