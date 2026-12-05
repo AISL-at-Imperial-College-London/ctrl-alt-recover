@@ -81,7 +81,8 @@ class RunnableStateGraph:
             state = self.nodes[node](state)
             if node in self.cond:
                 route, targets = self.cond[node]
-                nxt = route(state)
+                # LangGraph discards writes made inside a router.
+                nxt = route(dict(state))
                 assert nxt in targets
                 node = nxt
             else:
@@ -330,10 +331,36 @@ def test_route_after_evaluation(cc):
 
     state = {"eval_pass": False, "reprompt_count": 2, "reprompt_max": 2}
     state.update(T_sp=310.0, L_sp=9.0, Fin_sp=0.04, eval_metrics={"x": 1})
+    before = copy.deepcopy(state)
     assert cc.route_after_evaluation(state) == "action_apply"
-    assert state["proposed_sp"] == cc.fallback_policy(state)
+    assert state == before  # routers must not write state
+
+
+def test_action_apply_after_reprompt_limit_applies_fallback(cc):
+    proposal = {"T_sp": 330.0, "L_sp": 12.0, "Fin_sp": 0.1}
+    base = {"reprompt_count": 2, "reprompt_max": 2, "sim_last": {"t": 5.0}}
+    base.update(T_sp=310.0, L_sp=9.0, Fin_sp=0.04)
+
+    # The last proposal passed validation at the limit: apply it as is.
+    state = dict(base, proposed_sp=dict(proposal), eval_pass=True)
+    cc.action_apply(state)
+    assert (state["T_sp"], state["L_sp"], state["Fin_sp"]) == (330.0, 12.0, 0.1)
+
+    # The last proposal was rejected: apply the fallback instead.
+    state = dict(base, proposed_sp=dict(proposal), eval_pass=False)
+    state.update(eval_summary="FAIL: x", eval_fail_reason="no_recovery")
+    state.update(eval_metrics={"x": 1})
+    expected = cc.fallback_policy(state)
+    cc.action_apply(state)
+    assert (state["T_sp"], state["L_sp"], state["Fin_sp"]) == (
+        expected["T_sp"],
+        expected["L_sp"],
+        expected["Fin_sp"],
+    )
+    assert state["proposed_sp"] == expected != proposal
     assert state["eval_pass"] is True
     assert state["eval_summary"].startswith("PASS(fallback)")
+    assert state["eval_fail_reason"] == ""
     assert state["eval_metrics"] == {}
 
 
@@ -378,6 +405,7 @@ def test_reprompting_feedback(cc, reason, hint):
 def test_action_apply_uses_proposal_or_fallback(cc):
     state = {
         "proposed_sp": {"T_sp": 309.0, "L_sp": 9.5, "Fin_sp": 0.02},
+        "eval_pass": True,
         "should_act": True,
         "sim_last": {"t": 1234.0},
     }
